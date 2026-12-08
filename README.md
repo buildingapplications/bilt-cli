@@ -5,7 +5,7 @@ Build your Bilt app and install it on your iPhone.
 ## Install
 
 ```sh
-brew install bilt-dev/tap/bilt
+brew install buildingapplications/tap/bilt
 ```
 
 Or download from [Releases](https://github.com/buildingapplications/bilt-cli/releases).
