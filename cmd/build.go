@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,9 +65,18 @@ func init() {
 	rootCmd.AddCommand(buildCmd)
 }
 
+type upgradeError struct{ message string }
+
+func (e *upgradeError) Error() string { return e.message }
+
 // exchangeCode fetches the build payload from the server using a short build code.
 func exchangeCode(code string) (*buildPayload, error) {
-	resp, err := http.Get(baseURL + "/api/cli/auth/exchange?code=" + code)
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/api/cli/auth/exchange?code="+code, nil)
+	if err != nil {
+		return nil, fmt.Errorf("building request: %w", err)
+	}
+	req.Header.Set("X-Bilt-CLI-Version", rootCmd.Version)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to server: %w", err)
 	}
@@ -81,6 +91,16 @@ func exchangeCode(code string) (*buildPayload, error) {
 		return nil, fmt.Errorf("build code expired or invalid")
 	}
 	if resp.StatusCode != http.StatusOK {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &refusal)
+		if resp.StatusCode == http.StatusUpgradeRequired && refusal.Error != "" {
+			return nil, &upgradeError{message: refusal.Error}
+		}
+		if refusal.Error != "" {
+			return nil, fmt.Errorf("server error (HTTP %d): %s", resp.StatusCode, refusal.Error)
+		}
 		return nil, fmt.Errorf("server error (HTTP %d)", resp.StatusCode)
 	}
 
@@ -107,6 +127,11 @@ func runBuild(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 	fmt.Printf("  %s Fetching build info...\n", ui.Arrow)
 	payload, err := exchangeCode(args[0])
+	var upgrade *upgradeError
+	if errors.As(err, &upgrade) {
+		fmt.Println(ui.FormatError("Update bilt", upgrade.Error()))
+		return err
+	}
 	if err != nil {
 		fmt.Println(ui.FormatError("Invalid build code", err.Error()))
 		return fmt.Errorf("invalid build code: %w", err)
