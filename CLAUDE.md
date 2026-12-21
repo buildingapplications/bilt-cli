@@ -53,4 +53,4 @@ Pre-commit hook (husky) runs lint + vet + test. Run `npm install` once to set up
 
 - Commit messages follow conventional commits (`feat:`, `fix:`, `feat!:`) — versions are auto-bumped from these
 - Tests use `testify/assert`
-- Release via `task release` (goreleaser)
+- Release via `task release`, which pushes the tag; `.github/workflows/release.yml` runs goreleaser
