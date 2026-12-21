@@ -74,7 +74,7 @@ tasks:
       - ./scripts/next-version.sh --dry
 
   release:
-    desc: "Auto-bump version, tag, run checks, and publish with goreleaser"
+    desc: "Auto-bump version, run checks, and push the tag; the Release workflow publishes"
     preconditions:
       - sh: test -z "$(git status --porcelain)"
         msg: "Working directory is dirty — commit or stash changes first"
@@ -82,8 +82,6 @@ tasks:
         msg: "Must be on the main branch"
       - sh: git fetch origin main --quiet && git diff --quiet origin/main..HEAD
         msg: "Local main is out of sync with origin — pull/push first"
-      - sh: which goreleaser >/dev/null 2>&1
-        msg: "goreleaser not found — install it: brew install goreleaser"
     vars:
       TAG:
         sh: ./scripts/next-version.sh
@@ -95,34 +93,10 @@ tasks:
       - echo "Tagging {{.TAG}}..."
       - git tag -a {{.TAG}} -m "Release {{.TAG}}"
       - git push origin {{.TAG}}
-      - goreleaser release --clean
       - echo ""
-      - echo "Released {{.TAG}}."
+      - echo "Tag {{.TAG}} pushed. The Release workflow publishes it."
 
   release:dry:
     desc: "Test the release build without publishing"
     cmds:
       - goreleaser release --snapshot --clean
-
-  release:tag:
-    desc: "Only auto-bump and push the tag (no goreleaser)"
-    preconditions:
-      - sh: test -z "$(git status --porcelain)"
-        msg: "Working directory is dirty — commit or stash changes first"
-      - sh: test "$(git branch --show-current)" = "main"
-        msg: "Must be on the main branch"
-      - sh: git fetch origin main --quiet && git diff --quiet origin/main..HEAD
-        msg: "Local main is out of sync with origin — pull/push first"
-    vars:
-      TAG:
-        sh: ./scripts/next-version.sh
-    cmds:
-      - task: check
-      - echo ""
-      - ./scripts/next-version.sh --dry
-      - echo ""
-      - echo "Tagging {{.TAG}}..."
-      - git tag -a {{.TAG}} -m "Release {{.TAG}}"
-      - git push origin {{.TAG}}
-      - echo ""
-      - echo "Tag {{.TAG}} pushed. Run 'task release' or use goreleaser manually."

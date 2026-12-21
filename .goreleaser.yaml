@@ -37,6 +37,7 @@ brews:
   - repository:
       owner: buildingapplications
       name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     name: bilt
     homepage: "https://bilt.me"
     description: "Build and install your Bilt app on your iPhone"
