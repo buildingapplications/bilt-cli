@@ -45,8 +45,6 @@ type buildPayload struct {
 	APIKey      string `json:"api_key"`
 	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
-	CloneURL    string `json:"clone_url"`
-	GitURL      string `json:"git_url"`
 	BundleID    string `json:"bundle_id"`
 	Email       string `json:"email"`
 }
@@ -69,6 +67,42 @@ type upgradeError struct{ message string }
 
 func (e *upgradeError) Error() string { return e.message }
 
+type serverError struct {
+	status int
+	reason string
+}
+
+func (e *serverError) Error() string {
+	if e.reason == "" {
+		return fmt.Sprintf("server error (HTTP %d)", e.status)
+	}
+	return fmt.Sprintf("server error (HTTP %d): %s", e.status, e.reason)
+}
+
+func callServer(req *http.Request, out any) error {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("connecting to server: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("reading response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &refusal)
+		return &serverError{status: resp.StatusCode, reason: refusal.Error}
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("parsing response: %w", err)
+	}
+	return nil
+}
+
 // exchangeCode fetches the build payload from the server using a short build code.
 func exchangeCode(code string) (*buildPayload, error) {
 	req, err := http.NewRequest(http.MethodGet, baseURL+"/api/cli/auth/exchange?code="+code, nil)
@@ -76,44 +110,44 @@ func exchangeCode(code string) (*buildPayload, error) {
 		return nil, fmt.Errorf("building request: %w", err)
 	}
 	req.Header.Set("X-Bilt-CLI-Version", rootCmd.Version)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to server: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("build code expired or invalid")
-	}
-	if resp.StatusCode != http.StatusOK {
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(body, &refusal)
-		if resp.StatusCode == http.StatusUpgradeRequired && refusal.Error != "" {
-			return nil, &upgradeError{message: refusal.Error}
-		}
-		if refusal.Error != "" {
-			return nil, fmt.Errorf("server error (HTTP %d): %s", resp.StatusCode, refusal.Error)
-		}
-		return nil, fmt.Errorf("server error (HTTP %d)", resp.StatusCode)
-	}
 
 	var p buildPayload
-	if err := json.Unmarshal(body, &p); err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err)
+	if err := callServer(req, &p); err != nil {
+		var refused *serverError
+		if errors.As(err, &refused) {
+			switch {
+			case refused.status == http.StatusNotFound:
+				return nil, fmt.Errorf("build code expired or invalid")
+			case refused.status == http.StatusUpgradeRequired && refused.reason != "":
+				return nil, &upgradeError{message: refused.reason}
+			}
+		}
+		return nil, err
 	}
-
 	if p.ProjectID == "" || p.APIKey == "" {
 		return nil, fmt.Errorf("server returned incomplete build info")
 	}
 
 	return &p, nil
+}
+
+type gitSource struct {
+	Token  string `json:"token"`
+	Remote string `json:"git_remote"`
+}
+
+func fetchGitToken(ctx context.Context, apiKey string) (*gitSource, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/cli/git-token", nil)
+	if err != nil {
+		return nil, fmt.Errorf("building request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	var source gitSource
+	if err := callServer(req, &source); err != nil {
+		return nil, err
+	}
+	return &source, nil
 }
 
 func runBuild(cmd *cobra.Command, args []string) error {
@@ -141,11 +175,6 @@ func runBuild(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  %s Building as %s\n", ui.CheckMark, ui.Bold.Render(payload.Email))
 	}
 
-	// Save API key for authenticated git clone
-	if err := cfg.SetAPIKey(payload.APIKey); err != nil {
-		return fmt.Errorf("saving credentials: %w", err)
-	}
-
 	return runLocalBuild(cmd, payload)
 }
 
@@ -161,16 +190,6 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step 1: Project info ───────────────────────────────────────────
 	printStep(1, totalSteps, fmt.Sprintf("Project: %s", ui.Highlight.Render(token.ProjectName)), "done")
 	fmt.Println()
-
-	cloneURL := token.CloneURL
-	if cloneURL == "" {
-		cloneURL = token.GitURL
-	}
-	if cloneURL == "" {
-		fmt.Println(ui.FormatError("No git URL found",
-			"Make sure your project has generated code at https://app.bilt.me"))
-		return fmt.Errorf("project %q has no git URL", token.ProjectName)
-	}
 
 	projectKey := sanitizeDirName(token.ProjectName)
 	buildDir := filepath.Join(config.BiltDir(), "builds", projectKey)
@@ -225,7 +244,11 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step 3: Clone / update ──────────────────────────────────────────
 	printStep(3, totalSteps, "Fetching project source", "active")
 	projectDir, err := withSpinner("Cloning repository...", func() (string, error) {
-		return gitpkg.CloneOrUpdate(ctx, run, projectKey, cloneURL, token.GitURL)
+		source, err := fetchGitToken(ctx, token.APIKey)
+		if err != nil {
+			return "", err
+		}
+		return gitpkg.CloneOrUpdate(ctx, run, projectKey, source.Remote, source.Token)
 	})
 	if err != nil {
 		printStep(3, totalSteps, "Clone failed", "fail")
@@ -526,8 +549,8 @@ func printSummary(appName, bundleID, appPath string, buildDuration time.Duration
 
 	fmt.Println(ui.SuccessBox.Render(strings.Join(lines, "\n")))
 	fmt.Println()
-	fmt.Printf("  %s Free provisioning apps expire in 7 days. Run %s again to renew.\n",
-		ui.WarnMark, ui.Bold.Render("bilt build"))
+	fmt.Printf("  %s Free provisioning apps expire in 7 days. To renew, open %s in Bilt for a new command.\n",
+		ui.WarnMark, ui.Bold.Render("Build on iPhone"))
 }
 
 func buildError(what, logPath string, err error) error {

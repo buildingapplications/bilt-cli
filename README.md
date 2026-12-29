@@ -12,7 +12,7 @@ Or download from [Releases](https://github.com/buildingapplications/bilt-cli/rel
 
 ## Usage
 
-1. Get a build code from [bilt.me](https://bilt.me)
+1. In your project on [app.bilt.me](https://app.bilt.me), open **Deploy & Share → Build on iPhone** for a build code. Each code works once
 2. Run:
 
 ```sh

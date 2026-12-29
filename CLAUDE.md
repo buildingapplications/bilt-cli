@@ -26,12 +26,13 @@ Pre-commit hook (husky) runs lint + vet + test. Run `npm install` once to set up
 **Entry point:** `main.go` sets version/commit/baseURL (injected via ldflags) and delegates to `cmd.Execute()`.
 
 **`cmd/`** — Cobra command tree. Currently just the root command and `build`. The build command:
-1. Exchanges a short build code for a `buildPayload` via `GET /api/cli/auth/exchange?code=<code>`
-2. Orchestrates a multi-step build pipeline with progress UI (spinner + step lines)
+1. Exchanges a short build code for a `buildPayload` via `GET /api/cli/auth/exchange?code=<code>`. A code works once, so every build needs a new one
+2. Gets a git token and the project's git remote via `POST /api/cli/git-token`, authenticated by the payload's key. The token lasts two minutes, so the call sits right before the clone or pull, after the prerequisites
+3. Orchestrates a multi-step build pipeline with progress UI (spinner + step lines)
 
 **`internal/runner/`** — `Runner` wraps `exec.Command` with zap logging and verbose mode. All packages that shell out receive a `*Runner` rather than calling `exec` directly. Two methods: `Run` (capture stdout/stderr) and `RunWithLog` (stream to log file).
 
-**`internal/config/`** — YAML config at `~/.bilt/config.yaml`. Stores API key and per-project cached settings (team ID, scheme, workspace). Thread-safe via mutex.
+**`internal/config/`** — YAML config at `~/.bilt/config.yaml`. Stores per-project cached settings (team ID, scheme, workspace) and no credentials. Thread-safe via mutex.
 
 **`internal/` domain packages** (each stateless, receives `*Runner`):
 - `prereq/` — checks Xcode, Node 18+, CocoaPods, Git, device, signing identity
