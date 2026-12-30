@@ -31,9 +31,9 @@ Pre-commit hook (husky) runs lint + vet + test. Run `npm install` once to set up
 3. Runs npm, `expo prebuild`, `pod install` and `xcodebuild` with those variables in the environment, plus the owner's bundle ID as `BILT_IOS_BUNDLE_ID` when one is set. The project's `app.config.ts` and JS bundle read them, as in a store build
 4. Orchestrates a multi-step build pipeline with progress UI (spinner + step lines)
 
-**`internal/runner/`** — `Runner` wraps `exec.Command` with zap logging and verbose mode. All packages that shell out receive a `*Runner` rather than calling `exec` directly. Two methods: `Run` (capture stdout/stderr) and `RunWithLog` (stream to log file). Every command gets the runner's `Env` on top of the shell's.
+**`internal/runner/`** — `Runner` wraps `exec.Command` with zap logging and verbose mode. All packages that shell out receive a `*Runner` rather than calling `exec` directly. Two methods: `Run` (capture stdout/stderr) and `RunWithLog` (stream to log file). `WithEnv` returns a runner whose commands get extra environment variables. Their values are never logged, so secrets go there and not in args.
 
-**`internal/config/`** — YAML config at `~/.bilt/config.yaml`. Stores cached settings per project ID (team ID, scheme, workspace) and no credentials. Thread-safe via mutex.
+**`internal/config/`** — YAML config at `~/.bilt/config.yaml`. Stores cached settings per project ID (team ID, scheme, workspace) and no credentials. The team is saved with the bundle ID it signed, and picked again when that ID changes or the team leaves Xcode. Thread-safe via mutex.
 
 **`internal/` domain packages** (each stateless, receives `*Runner`):
 - `prereq/` — checks Xcode, Node 18+, CocoaPods, Git, device, signing identity
