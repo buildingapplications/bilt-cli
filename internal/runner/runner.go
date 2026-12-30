@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -17,6 +18,7 @@ import (
 type Runner struct {
 	Logger  *zap.Logger
 	Verbose bool
+	Env     []string
 }
 
 // Run executes a command and returns stdout, stderr, and any error.
@@ -40,9 +42,7 @@ func (r *Runner) RunWithEnv(
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	cmd.Env = slices.Concat(os.Environ(), r.Env, env)
 
 	var stdout, stderr bytes.Buffer
 
@@ -86,6 +86,7 @@ func (r *Runner) RunWithLog(ctx context.Context, dir string, logFile *os.File, n
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.Env = slices.Concat(os.Environ(), r.Env)
 
 	if r.Verbose {
 		cmd.Stdout = io.MultiWriter(logFile, os.Stderr)

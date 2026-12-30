@@ -123,8 +123,20 @@ func exchangeCode(code string) (*buildPayload, error) {
 }
 
 type gitSource struct {
-	Token  string `json:"token"`
-	Remote string `json:"git_remote"`
+	Token     string            `json:"token"`
+	Remote    string            `json:"git_remote"`
+	Variables map[string]string `json:"variables"`
+}
+
+func appEnv(variables map[string]string, bundleID string) []string {
+	var env []string
+	for name, value := range variables {
+		env = append(env, name+"="+value)
+	}
+	if bundleID != "" {
+		env = append(env, "BILT_IOS_BUNDLE_ID="+bundleID)
+	}
+	return env
 }
 
 func fetchGitToken(ctx context.Context, apiKey string) (*gitSource, error) {
@@ -233,12 +245,14 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	fmt.Println()
 
 	// ── Step 3: Clone / update ──────────────────────────────────────────
+	appRun := *run
 	printStep(3, totalSteps, "Fetching project source", "active")
 	projectDir, err := withSpinner("Cloning repository...", func() (string, error) {
 		source, err := fetchGitToken(ctx, token.APIKey)
 		if err != nil {
 			return "", err
 		}
+		appRun.Env = appEnv(source.Variables, token.BundleID)
 		return gitpkg.CloneOrUpdate(ctx, run, projectKey, source.Remote, source.Token)
 	})
 	if err != nil {
@@ -249,7 +263,12 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	fmt.Println()
 
 	// Detect if this is an Expo project that needs prebuild
-	needsPrebuild := deps.IsExpoProject(projectDir) && deps.NeedsExpoPrebuild(projectDir)
+	needsPrebuild := false
+	if deps.IsExpoProject(projectDir) {
+		if needsPrebuild, err = deps.NeedsExpoPrebuild(ctx, run, projectDir); err != nil {
+			return err
+		}
+	}
 	if needsPrebuild {
 		totalSteps++
 	}
@@ -268,7 +287,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step 4: Install JS dependencies ─────────────────────────────────
 	printStep(step, totalSteps, "Installing dependencies", "active")
 	_, err = withSpinner("Installing JS dependencies...", func() (string, error) {
-		return "", deps.InstallJS(ctx, run, projectDir, logFile)
+		return "", deps.InstallJS(ctx, &appRun, projectDir, logFile)
 	})
 	if err != nil {
 		printStep(step, totalSteps, "Dependency install failed", "fail")
@@ -282,7 +301,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	if needsPrebuild {
 		printStep(step, totalSteps, "Generating iOS project", "active")
 		_, err = withSpinner("Running expo prebuild...", func() (string, error) {
-			return "", deps.ExpoPrebuild(ctx, run, projectDir, logFile)
+			return "", deps.ExpoPrebuild(ctx, &appRun, projectDir, logFile)
 		})
 		if err != nil {
 			printStep(step, totalSteps, "Expo prebuild failed", "fail")
@@ -296,7 +315,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step N: Install CocoaPods ───────────────────────────────────────
 	printStep(step, totalSteps, "Installing CocoaPods", "active")
 	_, err = withSpinner("Running pod install...", func() (string, error) {
-		return "", deps.InstallPods(ctx, run, projectDir, logFile)
+		return "", deps.InstallPods(ctx, &appRun, projectDir, logFile)
 	})
 	if err != nil {
 		printStep(step, totalSteps, "Pod install failed", "fail")
@@ -413,7 +432,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 
 	buildStart := time.Now()
 	_, err = withSpinner("Compiling — this may take a few minutes...", func() (string, error) {
-		return "", xcode.Archive(ctx, run, xcode.ArchiveOptions{
+		return "", xcode.Archive(ctx, &appRun, xcode.ArchiveOptions{
 			ProjectDir:      projectDir,
 			Workspace:       workspace,
 			Scheme:          scheme,

@@ -79,15 +79,30 @@ func TestExchangeExpiredCodeKeepsItsOwnWording(t *testing.T) {
 }
 
 func TestGitTokenIsAskedForWithTheBuildsKey(t *testing.T) {
-	webapp := &fakeWebapp{status: http.StatusOK, body: `{"token":"jwt","git_remote":"https://git.example/p1.git"}`}
+	webapp := &fakeWebapp{
+		status: http.StatusOK,
+		body:   `{"token":"jwt","git_remote":"https://git.example/p1.git","variables":{"EXPO_PUBLIC_A":"1"}}`,
+	}
 	serve(t, webapp)
 
 	source, err := fetchGitToken(context.Background(), "bilt_cli_k")
 
 	require.NoError(t, err)
-	assert.Equal(t, &gitSource{Token: "jwt", Remote: "https://git.example/p1.git"}, source)
+	assert.Equal(t, &gitSource{
+		Token:     "jwt",
+		Remote:    "https://git.example/p1.git",
+		Variables: map[string]string{"EXPO_PUBLIC_A": "1"},
+	}, source)
 	assert.Equal(t, "POST /api/cli/git-token", webapp.request)
 	assert.Equal(t, "Bearer bilt_cli_k", webapp.auth)
+}
+
+func TestAppEnvNamesTheBundleIDOnlyWhenTheOwnerSetOne(t *testing.T) {
+	variables := map[string]string{"EXPO_PUBLIC_A": "1"}
+
+	assert.ElementsMatch(t,
+		[]string{"EXPO_PUBLIC_A=1", "BILT_IOS_BUNDLE_ID=me.owner.app"}, appEnv(variables, "me.owner.app"))
+	assert.Equal(t, []string{"EXPO_PUBLIC_A=1"}, appEnv(variables, ""))
 }
 
 func TestGitTokenRefusalShowsTheServersReason(t *testing.T) {
