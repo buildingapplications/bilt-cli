@@ -194,8 +194,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	printStep(1, totalSteps, fmt.Sprintf("Project: %s", ui.Highlight.Render(token.ProjectName)), "done")
 	fmt.Println()
 
-	projectKey := sanitizeDirName(token.ProjectName)
-	buildDir := filepath.Join(config.BiltDir(), "builds", projectKey)
+	buildDir := filepath.Join(config.BiltDir(), "builds", token.ProjectID)
 	logDir := filepath.Join(config.BiltDir(), "logs")
 	_ = os.MkdirAll(buildDir, 0755)
 	_ = os.MkdirAll(logDir, 0755)
@@ -245,15 +244,15 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	fmt.Println()
 
 	// ── Step 3: Clone / update ──────────────────────────────────────────
-	appRun := *run
 	printStep(3, totalSteps, "Fetching project source", "active")
+	appRun := *run
 	projectDir, err := withSpinner("Cloning repository...", func() (string, error) {
 		source, err := fetchGitToken(ctx, token.APIKey)
 		if err != nil {
 			return "", err
 		}
 		appRun.Env = appEnv(source.Variables, token.BundleID)
-		return gitpkg.CloneOrUpdate(ctx, run, projectKey, source.Remote, source.Token)
+		return gitpkg.CloneOrUpdate(ctx, run, token.ProjectID, source.Remote, source.Token)
 	})
 	if err != nil {
 		printStep(3, totalSteps, "Clone failed", "fail")
@@ -275,7 +274,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 
 	// Create build log file
 	timestamp := time.Now().Format("20060102-150405")
-	logPath := filepath.Join(logDir, fmt.Sprintf("build-%s-%s.log", projectKey, timestamp))
+	logPath := filepath.Join(logDir, fmt.Sprintf("build-%s-%s.log", token.ProjectID, timestamp))
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		return fmt.Errorf("creating log file: %w", err)
@@ -341,7 +340,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 		return fmt.Errorf("no schemes found in workspace")
 	}
 
-	scheme := cfg.GetProject(projectKey).Scheme
+	scheme := cfg.GetProject(token.ProjectID).Scheme
 	if scheme == "" || !containsString(schemes, scheme) {
 		scheme = xcode.PickAppScheme(schemes, workspace)
 	}
@@ -358,7 +357,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 
 	// ── Detect signing team ──────────────────────────────────────────────
 	printStep(step, totalSteps, "Detecting signing team", "active")
-	teamID := cfg.GetProject(projectKey).TeamID
+	teamID := cfg.GetProject(token.ProjectID).TeamID
 
 	if teamID == "" {
 		xcodeTeams, teamErr := xcode.FindXcodeTeams()
@@ -428,7 +427,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 
 	printStep(step, totalSteps, "Building iOS app", "active")
 	archivePath := filepath.Join(buildDir, "App.xcarchive")
-	derivedDataPath := filepath.Join(config.BiltDir(), "derived-data", projectKey)
+	derivedDataPath := filepath.Join(config.BiltDir(), "derived-data", token.ProjectID)
 
 	buildStart := time.Now()
 	_, err = withSpinner("Compiling — this may take a few minutes...", func() (string, error) {
@@ -480,7 +479,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	printSummary(token.ProjectName, token.BundleID, appPath, buildDuration)
 
 	// Cache project config
-	_ = cfg.SetProject(projectKey, config.ProjectConfig{
+	_ = cfg.SetProject(token.ProjectID, config.ProjectConfig{
 		LastBuild: time.Now(),
 		TeamID:    teamID,
 		Scheme:    scheme,
@@ -628,22 +627,6 @@ func containsString(ss []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func sanitizeDirName(name string) string {
-	name = strings.ToLower(name)
-	name = strings.ReplaceAll(name, " ", "-")
-	var b strings.Builder
-	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-			b.WriteRune(r)
-		}
-	}
-	result := b.String()
-	if result == "" {
-		return "project"
-	}
-	return result
 }
 
 type spinnerModel struct {

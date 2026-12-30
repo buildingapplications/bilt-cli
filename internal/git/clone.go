@@ -12,8 +12,8 @@ import (
 
 const authHeaderEnv = "BILT_GIT_AUTH_HEADER"
 
-func projectDir(slug string) string {
-	return filepath.Join(config.BiltDir(), "projects", slug)
+func projectDir(projectID string) string {
+	return filepath.Join(config.BiltDir(), "projects", projectID)
 }
 
 // authenticated runs git with the token as a header scoped to this command and repository.
@@ -31,8 +31,8 @@ func authenticated(
 
 // CloneOrUpdate clones the repo if it doesn't exist, or pulls latest changes.
 // Returns the project directory path.
-func CloneOrUpdate(ctx context.Context, r *runner.Runner, slug, remote, token string) (string, error) {
-	dir := projectDir(slug)
+func CloneOrUpdate(ctx context.Context, r *runner.Runner, projectID, remote, token string) (string, error) {
+	dir := projectDir(projectID)
 
 	gitDir := filepath.Join(dir, ".git")
 	if info, err := os.Stat(gitDir); err == nil && info.IsDir() {

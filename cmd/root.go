@@ -127,7 +127,7 @@ func pruneOldLogs(maxKeep int) {
 	}
 
 	// DirEntry list from ReadDir is already sorted by name.
-	// Build logs are named build-<slug>-<timestamp>.log so oldest come first.
+	// Build logs are named build-<project id>-<timestamp>.log so oldest come first.
 	toRemove := buildLogs[:len(buildLogs)-maxKeep]
 	for _, e := range toRemove {
 		_ = os.Remove(filepath.Join(logDir, e.Name()))

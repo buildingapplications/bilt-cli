@@ -78,12 +78,12 @@ func (c *Config) Save() error {
 }
 
 // SetProject updates a project's cached config and saves.
-func (c *Config) SetProject(slug string, pc ProjectConfig) error {
-	c.Projects[slug] = pc
+func (c *Config) SetProject(projectID string, pc ProjectConfig) error {
+	c.Projects[projectID] = pc
 	return c.Save()
 }
 
 // GetProject returns the cached config for a project.
-func (c *Config) GetProject(slug string) ProjectConfig {
-	return c.Projects[slug]
+func (c *Config) GetProject(projectID string) ProjectConfig {
+	return c.Projects[projectID]
 }
