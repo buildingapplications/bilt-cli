@@ -25,7 +25,7 @@ Prerequisites (Xcode, Node.js, CocoaPods, etc.) are checked automatically before
 
 - macOS with Xcode installed
 - A connected iPhone (USB)
-- A free or paid Apple Developer account
+- A free or paid Apple Developer account. If the project has a bundle ID from App Store setup, it must be on the paid team that owns that ID
 
 ## Development
 
