@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,9 +54,12 @@ func TestExchangeRefusalCarriesTheServersUpgradeMessage(t *testing.T) {
 
 	_, err := exchangeCode("c1")
 
-	var upgrade *upgradeError
-	require.ErrorAs(t, err, &upgrade)
-	assert.Equal(t, "This bilt CLI (0.2.0) is too old. Update to 0.3.0 or newer.", err.Error())
+	var refused *serverError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, &serverError{
+		status: http.StatusUpgradeRequired,
+		reason: "This bilt CLI (0.2.0) is too old. Update to 0.3.0 or newer.",
+	}, refused)
 }
 
 func TestExchangeServerErrorShowsTheServersReason(t *testing.T) {
@@ -65,8 +67,6 @@ func TestExchangeServerErrorShowsTheServersReason(t *testing.T) {
 
 	_, err := exchangeCode("c1")
 
-	var upgrade *upgradeError
-	assert.False(t, errors.As(err, &upgrade))
 	assert.EqualError(t, err, "server error (HTTP 400): Missing code parameter")
 }
 

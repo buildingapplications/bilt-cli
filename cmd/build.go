@@ -63,10 +63,6 @@ func init() {
 	rootCmd.AddCommand(buildCmd)
 }
 
-type upgradeError struct{ message string }
-
-func (e *upgradeError) Error() string { return e.message }
-
 type serverError struct {
 	status int
 	reason string
@@ -114,13 +110,8 @@ func exchangeCode(code string) (*buildPayload, error) {
 	var p buildPayload
 	if err := callServer(req, &p); err != nil {
 		var refused *serverError
-		if errors.As(err, &refused) {
-			switch {
-			case refused.status == http.StatusNotFound:
-				return nil, fmt.Errorf("build code expired or invalid")
-			case refused.status == http.StatusUpgradeRequired && refused.reason != "":
-				return nil, &upgradeError{message: refused.reason}
-			}
+		if errors.As(err, &refused) && refused.status == http.StatusNotFound {
+			return nil, fmt.Errorf("build code expired or invalid")
 		}
 		return nil, err
 	}
@@ -161,9 +152,9 @@ func runBuild(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 	fmt.Printf("  %s Fetching build info...\n", ui.Arrow)
 	payload, err := exchangeCode(args[0])
-	var upgrade *upgradeError
-	if errors.As(err, &upgrade) {
-		fmt.Println(ui.FormatError("Update bilt", upgrade.Error()))
+	var refused *serverError
+	if errors.As(err, &refused) && refused.status == http.StatusUpgradeRequired {
+		fmt.Println(ui.FormatError("Update bilt", refused.reason))
 		return err
 	}
 	if err != nil {
