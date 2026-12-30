@@ -27,6 +27,7 @@ func configPath() string {
 type ProjectConfig struct {
 	LastBuild time.Time `yaml:"last_build,omitempty"`
 	TeamID    string    `yaml:"team_id,omitempty"`
+	BundleID  string    `yaml:"bundle_id,omitempty"`
 	Scheme    string    `yaml:"scheme,omitempty"`
 	Workspace string    `yaml:"workspace,omitempty"`
 }

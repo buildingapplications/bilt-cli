@@ -360,50 +360,21 @@ func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, 
 
 	// ── Detect signing team ──────────────────────────────────────────────
 	printStep(step, totalSteps, "Detecting signing team", "active")
-	teamID := cfg.GetProject(token.ProjectID).TeamID
-
-	if teamID == "" {
-		xcodeTeams, teamErr := xcode.FindXcodeTeams()
-		if teamErr != nil || len(xcodeTeams) == 0 {
-			printStep(step, totalSteps, "No signing team found", "fail")
-			fmt.Println(ui.Hint("Open Xcode → Settings → Accounts → Add your Apple ID"))
-			return fmt.Errorf("no signing team configured in Xcode")
-		}
-		if len(xcodeTeams) == 1 {
-			teamID = xcodeTeams[0].TeamID
-			printStep(step, totalSteps,
-				fmt.Sprintf("Team: %s %s",
-					xcodeTeams[0].TeamName,
-					ui.Muted.Render("("+teamID+")")),
-				"done")
-		} else {
-			items := make([]ui.SelectItem, len(xcodeTeams))
-			for i, t := range xcodeTeams {
-				items[i] = ui.SelectItem{
-					Label: t.TeamName,
-					Desc:  t.TeamID,
-				}
-			}
-			choice, selErr := ui.Select("Select a signing team:", items)
-			if selErr != nil {
-				return fmt.Errorf("selection failed: %w", selErr)
-			}
-			if choice < 0 {
-				return fmt.Errorf("cancelled")
-			}
-			teamID = xcodeTeams[choice].TeamID
-			printStep(step, totalSteps,
-				fmt.Sprintf("Team: %s %s",
-					xcodeTeams[choice].TeamName,
-					ui.Muted.Render("("+teamID+")")),
-				"done")
-		}
-	} else {
-		printStep(step, totalSteps,
-			fmt.Sprintf("Team: %s %s", teamID, ui.Muted.Render("(cached)")),
-			"done")
+	xcodeTeams, teamErr := xcode.FindXcodeTeams()
+	if teamErr != nil || len(xcodeTeams) == 0 {
+		printStep(step, totalSteps, "No signing team found", "fail")
+		fmt.Println(ui.Hint("Open Xcode → Settings → Accounts → Add your Apple ID"))
+		return fmt.Errorf("no signing team configured in Xcode")
 	}
-
+	team := savedTeam(cfg.GetProject(token.ProjectID), token.BundleID, xcodeTeams)
+	if team == nil {
+		if team, err = pickTeam(xcodeTeams); err != nil {
+			return err
+		}
+	}
+	printStep(step, totalSteps,
+		fmt.Sprintf("Team: %s %s", team.TeamName, ui.Muted.Render("("+team.TeamID+")")),
+		"done")
 	fmt.Println()
 	step++
 
@@ -424,7 +395,7 @@ func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, 
 	}
 
 	// ── Build (archive) ─────────────────────────────────────────────────
-	if err := xcode.PatchTeamID(projectDir, teamID); err != nil {
+	if err := xcode.PatchTeamID(projectDir, team.TeamID); err != nil {
 		logger.Warn("failed to patch team ID in pbxproj", zap.Error(err))
 	}
 
@@ -438,7 +409,7 @@ func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, 
 			ProjectDir:      projectDir,
 			Workspace:       workspace,
 			Scheme:          scheme,
-			TeamID:          teamID,
+			TeamID:          team.TeamID,
 			DeviceUDID:      targetUDID,
 			ArchivePath:     archivePath,
 			DerivedDataPath: derivedDataPath,
@@ -484,7 +455,8 @@ func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, 
 	// Cache project config
 	_ = cfg.SetProject(token.ProjectID, config.ProjectConfig{
 		LastBuild: time.Now(),
-		TeamID:    teamID,
+		TeamID:    team.TeamID,
+		BundleID:  token.BundleID,
 		Scheme:    scheme,
 		Workspace: workspace,
 	})
@@ -492,6 +464,36 @@ func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, 
 	pruneOldLogs(20)
 
 	return nil
+}
+
+func savedTeam(saved config.ProjectConfig, bundleID string, teams []xcode.XcodeTeam) *xcode.XcodeTeam {
+	if saved.BundleID != bundleID {
+		return nil
+	}
+	for i := range teams {
+		if teams[i].TeamID == saved.TeamID {
+			return &teams[i]
+		}
+	}
+	return nil
+}
+
+func pickTeam(teams []xcode.XcodeTeam) (*xcode.XcodeTeam, error) {
+	if len(teams) == 1 {
+		return &teams[0], nil
+	}
+	items := make([]ui.SelectItem, len(teams))
+	for i, t := range teams {
+		items[i] = ui.SelectItem{Label: t.TeamName, Desc: t.TeamID}
+	}
+	choice, err := ui.Select("Select a signing team:", items)
+	if err != nil {
+		return nil, fmt.Errorf("selection failed: %w", err)
+	}
+	if choice < 0 {
+		return nil, fmt.Errorf("cancelled")
+	}
+	return &teams[choice], nil
 }
 
 func selectTargetDevice(ctx context.Context, requestedUDID string) (string, string, error) {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/bilt-dev/bilt-cli/internal/config"
 	"github.com/bilt-dev/bilt-cli/internal/runner"
+	"github.com/bilt-dev/bilt-cli/internal/xcode"
 )
 
 const fakeTool = `#!/bin/sh
@@ -97,4 +98,28 @@ func TestEveryBuildStepGetsTheAppsVariablesAndBundleID(t *testing.T) {
 		require.Len(t, found, 1, step)
 		assert.True(t, strings.HasSuffix(found[0], " | from Bilt | me.owner.app"), found[0])
 	}
+}
+
+func TestBuildSignsWithTheOwnersTeamOnceTheBundleIDIsSet(t *testing.T) {
+	serve(t, &fakeWebapp{status: http.StatusOK, body: `{"token":"jwt"}`})
+	build := fakeMac(t)
+
+	build("", "FREE")
+	assert.Equal(t, "FREE", cfg.GetProject("p1").TeamID)
+	calls, _ := build("me.owner.app", "PAID")
+
+	assert.Contains(t, callsOf(calls, "xcodebuild archive")[0], "DEVELOPMENT_TEAM=PAID")
+	saved := cfg.GetProject("p1")
+	assert.Equal(t, "PAID", saved.TeamID)
+	assert.Equal(t, "me.owner.app", saved.BundleID)
+}
+
+func TestSavedTeamIsReusedOnlyForTheSameBundleIDWhileXcodeHasIt(t *testing.T) {
+	saved := config.ProjectConfig{TeamID: "PAID", BundleID: "me.owner.app"}
+	teams := []xcode.XcodeTeam{{TeamID: "FREE"}, {TeamID: "PAID"}}
+
+	assert.Equal(t, &teams[1], savedTeam(saved, "me.owner.app", teams))
+	assert.Nil(t, savedTeam(saved, "me.owner.other", teams), "bundle ID changed")
+	assert.Nil(t, savedTeam(saved, "me.owner.app", teams[:1]), "team left Xcode")
+	assert.Nil(t, savedTeam(config.ProjectConfig{}, "", teams), "first build")
 }
