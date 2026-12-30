@@ -20,6 +20,7 @@ import (
 	gitpkg "github.com/bilt-dev/bilt-cli/internal/git"
 	"github.com/bilt-dev/bilt-cli/internal/platform"
 	"github.com/bilt-dev/bilt-cli/internal/prereq"
+	"github.com/bilt-dev/bilt-cli/internal/runner"
 	"github.com/bilt-dev/bilt-cli/internal/xcode"
 	"github.com/bilt-dev/bilt-cli/pkg/ui"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -45,8 +46,6 @@ type buildPayload struct {
 	APIKey      string `json:"api_key"`
 	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
-	CloneURL    string `json:"clone_url"`
-	GitURL      string `json:"git_url"`
 	BundleID    string `json:"bundle_id"`
 	Email       string `json:"email"`
 }
@@ -65,9 +64,41 @@ func init() {
 	rootCmd.AddCommand(buildCmd)
 }
 
-type upgradeError struct{ message string }
+type serverError struct {
+	status int
+	reason string
+}
 
-func (e *upgradeError) Error() string { return e.message }
+func (e *serverError) Error() string {
+	if e.reason == "" {
+		return fmt.Sprintf("server error (HTTP %d)", e.status)
+	}
+	return fmt.Sprintf("server error (HTTP %d): %s", e.status, e.reason)
+}
+
+func callServer(req *http.Request, out any) error {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("connecting to server: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("reading response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &refusal)
+		return &serverError{status: resp.StatusCode, reason: refusal.Error}
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("parsing response: %w", err)
+	}
+	return nil
+}
 
 // exchangeCode fetches the build payload from the server using a short build code.
 func exchangeCode(code string) (*buildPayload, error) {
@@ -76,44 +107,52 @@ func exchangeCode(code string) (*buildPayload, error) {
 		return nil, fmt.Errorf("building request: %w", err)
 	}
 	req.Header.Set("X-Bilt-CLI-Version", rootCmd.Version)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to server: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("build code expired or invalid")
-	}
-	if resp.StatusCode != http.StatusOK {
-		var refusal struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(body, &refusal)
-		if resp.StatusCode == http.StatusUpgradeRequired && refusal.Error != "" {
-			return nil, &upgradeError{message: refusal.Error}
-		}
-		if refusal.Error != "" {
-			return nil, fmt.Errorf("server error (HTTP %d): %s", resp.StatusCode, refusal.Error)
-		}
-		return nil, fmt.Errorf("server error (HTTP %d)", resp.StatusCode)
-	}
 
 	var p buildPayload
-	if err := json.Unmarshal(body, &p); err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err)
+	if err := callServer(req, &p); err != nil {
+		var refused *serverError
+		if errors.As(err, &refused) && refused.status == http.StatusNotFound {
+			return nil, fmt.Errorf("build code expired or invalid")
+		}
+		return nil, err
 	}
-
 	if p.ProjectID == "" || p.APIKey == "" {
 		return nil, fmt.Errorf("server returned incomplete build info")
 	}
 
 	return &p, nil
+}
+
+type gitSource struct {
+	Token     string            `json:"token"`
+	Remote    string            `json:"git_remote"`
+	Variables map[string]string `json:"variables"`
+	Warning   string            `json:"warning"`
+}
+
+func appEnv(variables map[string]string, bundleID string) []string {
+	var env []string
+	for name, value := range variables {
+		env = append(env, name+"="+value)
+	}
+	if bundleID != "" {
+		env = append(env, "BILT_IOS_BUNDLE_ID="+bundleID)
+	}
+	return env
+}
+
+func fetchGitToken(ctx context.Context, apiKey string) (*gitSource, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/cli/git-token", nil)
+	if err != nil {
+		return nil, fmt.Errorf("building request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	var source gitSource
+	if err := callServer(req, &source); err != nil {
+		return nil, err
+	}
+	return &source, nil
 }
 
 func runBuild(cmd *cobra.Command, args []string) error {
@@ -127,9 +166,9 @@ func runBuild(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 	fmt.Printf("  %s Fetching build info...\n", ui.Arrow)
 	payload, err := exchangeCode(args[0])
-	var upgrade *upgradeError
-	if errors.As(err, &upgrade) {
-		fmt.Println(ui.FormatError("Update bilt", upgrade.Error()))
+	var refused *serverError
+	if errors.As(err, &refused) && refused.status == http.StatusUpgradeRequired {
+		fmt.Println(ui.FormatError("Update bilt", refused.reason))
 		return err
 	}
 	if err != nil {
@@ -139,11 +178,6 @@ func runBuild(cmd *cobra.Command, args []string) error {
 
 	if payload.Email != "" {
 		fmt.Printf("  %s Building as %s\n", ui.CheckMark, ui.Bold.Render(payload.Email))
-	}
-
-	// Save API key for authenticated git clone
-	if err := cfg.SetAPIKey(payload.APIKey); err != nil {
-		return fmt.Errorf("saving credentials: %w", err)
 	}
 
 	return runLocalBuild(cmd, payload)
@@ -161,22 +195,6 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step 1: Project info ───────────────────────────────────────────
 	printStep(1, totalSteps, fmt.Sprintf("Project: %s", ui.Highlight.Render(token.ProjectName)), "done")
 	fmt.Println()
-
-	cloneURL := token.CloneURL
-	if cloneURL == "" {
-		cloneURL = token.GitURL
-	}
-	if cloneURL == "" {
-		fmt.Println(ui.FormatError("No git URL found",
-			"Make sure your project has generated code at https://app.bilt.me"))
-		return fmt.Errorf("project %q has no git URL", token.ProjectName)
-	}
-
-	projectKey := sanitizeDirName(token.ProjectName)
-	buildDir := filepath.Join(config.BiltDir(), "builds", projectKey)
-	logDir := filepath.Join(config.BiltDir(), "logs")
-	_ = os.MkdirAll(buildDir, 0755)
-	_ = os.MkdirAll(logDir, 0755)
 
 	// ── Step 2: Prerequisites ───────────────────────────────────────────
 	printStep(2, totalSteps, "Checking prerequisites", "active")
@@ -222,27 +240,48 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	printStep(2, totalSteps, "All prerequisites met", "done")
 	fmt.Println()
 
+	return buildProject(ctx, run, token, totalSteps)
+}
+
+func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, totalSteps int) error {
+	buildDir := filepath.Join(config.BiltDir(), "builds", token.ProjectID)
+	logDir := filepath.Join(config.BiltDir(), "logs")
+	_ = os.MkdirAll(buildDir, 0755)
+	_ = os.MkdirAll(logDir, 0755)
+
 	// ── Step 3: Clone / update ──────────────────────────────────────────
 	printStep(3, totalSteps, "Fetching project source", "active")
+	var source *gitSource
 	projectDir, err := withSpinner("Cloning repository...", func() (string, error) {
-		return gitpkg.CloneOrUpdate(ctx, run, projectKey, cloneURL, token.GitURL)
+		var err error
+		if source, err = fetchGitToken(ctx, token.APIKey); err != nil {
+			return "", err
+		}
+		return gitpkg.CloneOrUpdate(ctx, run, token.ProjectID, source.Remote, source.Token)
 	})
 	if err != nil {
 		printStep(3, totalSteps, "Clone failed", "fail")
 		return err
 	}
 	printStep(3, totalSteps, "Source ready", "done")
+	if source.Warning != "" {
+		fmt.Printf("  %s %s\n", ui.WarnMark, source.Warning)
+	}
 	fmt.Println()
+	run = run.WithEnv(appEnv(source.Variables, token.BundleID))
 
 	// Detect if this is an Expo project that needs prebuild
-	needsPrebuild := deps.IsExpoProject(projectDir) && deps.NeedsExpoPrebuild(projectDir)
+	needsPrebuild, err := deps.NeedsExpoPrebuild(ctx, run, projectDir)
+	if err != nil {
+		return err
+	}
 	if needsPrebuild {
 		totalSteps++
 	}
 
 	// Create build log file
 	timestamp := time.Now().Format("20060102-150405")
-	logPath := filepath.Join(logDir, fmt.Sprintf("build-%s-%s.log", projectKey, timestamp))
+	logPath := filepath.Join(logDir, fmt.Sprintf("build-%s-%s.log", token.ProjectID, timestamp))
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		return fmt.Errorf("creating log file: %w", err)
@@ -308,7 +347,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 		return fmt.Errorf("no schemes found in workspace")
 	}
 
-	scheme := cfg.GetProject(projectKey).Scheme
+	scheme := cfg.GetProject(token.ProjectID).Scheme
 	if scheme == "" || !containsString(schemes, scheme) {
 		scheme = xcode.PickAppScheme(schemes, workspace)
 	}
@@ -325,50 +364,21 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 
 	// ── Detect signing team ──────────────────────────────────────────────
 	printStep(step, totalSteps, "Detecting signing team", "active")
-	teamID := cfg.GetProject(projectKey).TeamID
-
-	if teamID == "" {
-		xcodeTeams, teamErr := xcode.FindXcodeTeams()
-		if teamErr != nil || len(xcodeTeams) == 0 {
-			printStep(step, totalSteps, "No signing team found", "fail")
-			fmt.Println(ui.Hint("Open Xcode → Settings → Accounts → Add your Apple ID"))
-			return fmt.Errorf("no signing team configured in Xcode")
-		}
-		if len(xcodeTeams) == 1 {
-			teamID = xcodeTeams[0].TeamID
-			printStep(step, totalSteps,
-				fmt.Sprintf("Team: %s %s",
-					xcodeTeams[0].TeamName,
-					ui.Muted.Render("("+teamID+")")),
-				"done")
-		} else {
-			items := make([]ui.SelectItem, len(xcodeTeams))
-			for i, t := range xcodeTeams {
-				items[i] = ui.SelectItem{
-					Label: t.TeamName,
-					Desc:  t.TeamID,
-				}
-			}
-			choice, selErr := ui.Select("Select a signing team:", items)
-			if selErr != nil {
-				return fmt.Errorf("selection failed: %w", selErr)
-			}
-			if choice < 0 {
-				return fmt.Errorf("cancelled")
-			}
-			teamID = xcodeTeams[choice].TeamID
-			printStep(step, totalSteps,
-				fmt.Sprintf("Team: %s %s",
-					xcodeTeams[choice].TeamName,
-					ui.Muted.Render("("+teamID+")")),
-				"done")
-		}
-	} else {
-		printStep(step, totalSteps,
-			fmt.Sprintf("Team: %s %s", teamID, ui.Muted.Render("(cached)")),
-			"done")
+	xcodeTeams, teamErr := xcode.FindXcodeTeams()
+	if teamErr != nil || len(xcodeTeams) == 0 {
+		printStep(step, totalSteps, "No signing team found", "fail")
+		fmt.Println(ui.Hint("Open Xcode → Settings → Accounts → Add your Apple ID"))
+		return fmt.Errorf("no signing team configured in Xcode")
 	}
-
+	team := savedTeam(cfg.GetProject(token.ProjectID), token.BundleID, xcodeTeams)
+	if team == nil {
+		if team, err = pickTeam(xcodeTeams); err != nil {
+			return err
+		}
+	}
+	printStep(step, totalSteps,
+		fmt.Sprintf("Team: %s %s", team.TeamName, ui.Muted.Render("("+team.TeamID+")")),
+		"done")
 	fmt.Println()
 	step++
 
@@ -389,13 +399,13 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	}
 
 	// ── Build (archive) ─────────────────────────────────────────────────
-	if err := xcode.PatchTeamID(projectDir, teamID); err != nil {
+	if err := xcode.PatchTeamID(projectDir, team.TeamID); err != nil {
 		logger.Warn("failed to patch team ID in pbxproj", zap.Error(err))
 	}
 
 	printStep(step, totalSteps, "Building iOS app", "active")
 	archivePath := filepath.Join(buildDir, "App.xcarchive")
-	derivedDataPath := filepath.Join(config.BiltDir(), "derived-data", projectKey)
+	derivedDataPath := filepath.Join(config.BiltDir(), "derived-data", token.ProjectID)
 
 	buildStart := time.Now()
 	_, err = withSpinner("Compiling — this may take a few minutes...", func() (string, error) {
@@ -403,7 +413,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 			ProjectDir:      projectDir,
 			Workspace:       workspace,
 			Scheme:          scheme,
-			TeamID:          teamID,
+			TeamID:          team.TeamID,
 			DeviceUDID:      targetUDID,
 			ArchivePath:     archivePath,
 			DerivedDataPath: derivedDataPath,
@@ -447,9 +457,10 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	printSummary(token.ProjectName, token.BundleID, appPath, buildDuration)
 
 	// Cache project config
-	_ = cfg.SetProject(projectKey, config.ProjectConfig{
+	_ = cfg.SetProject(token.ProjectID, config.ProjectConfig{
 		LastBuild: time.Now(),
-		TeamID:    teamID,
+		TeamID:    team.TeamID,
+		BundleID:  token.BundleID,
 		Scheme:    scheme,
 		Workspace: workspace,
 	})
@@ -457,6 +468,36 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	pruneOldLogs(20)
 
 	return nil
+}
+
+func savedTeam(saved config.ProjectConfig, bundleID string, teams []xcode.XcodeTeam) *xcode.XcodeTeam {
+	if saved.BundleID != bundleID {
+		return nil
+	}
+	for i := range teams {
+		if teams[i].TeamID == saved.TeamID {
+			return &teams[i]
+		}
+	}
+	return nil
+}
+
+func pickTeam(teams []xcode.XcodeTeam) (*xcode.XcodeTeam, error) {
+	if len(teams) == 1 {
+		return &teams[0], nil
+	}
+	items := make([]ui.SelectItem, len(teams))
+	for i, t := range teams {
+		items[i] = ui.SelectItem{Label: t.TeamName, Desc: t.TeamID}
+	}
+	choice, err := ui.Select("Select a signing team:", items)
+	if err != nil {
+		return nil, fmt.Errorf("selection failed: %w", err)
+	}
+	if choice < 0 {
+		return nil, fmt.Errorf("cancelled")
+	}
+	return &teams[choice], nil
 }
 
 func selectTargetDevice(ctx context.Context, requestedUDID string) (string, string, error) {
@@ -526,8 +567,8 @@ func printSummary(appName, bundleID, appPath string, buildDuration time.Duration
 
 	fmt.Println(ui.SuccessBox.Render(strings.Join(lines, "\n")))
 	fmt.Println()
-	fmt.Printf("  %s Free provisioning apps expire in 7 days. Run %s again to renew.\n",
-		ui.WarnMark, ui.Bold.Render("bilt build"))
+	fmt.Printf("  %s Free provisioning apps expire in 7 days. To renew, open %s in Bilt for a new command.\n",
+		ui.WarnMark, ui.Bold.Render("Build on iPhone"))
 }
 
 func buildError(what, logPath string, err error) error {
@@ -595,22 +636,6 @@ func containsString(ss []string, s string) bool {
 		}
 	}
 	return false
-}
-
-func sanitizeDirName(name string) string {
-	name = strings.ToLower(name)
-	name = strings.ReplaceAll(name, " ", "-")
-	var b strings.Builder
-	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-			b.WriteRune(r)
-		}
-	}
-	result := b.String()
-	if result == "" {
-		return "project"
-	}
-	return result
 }
 
 type spinnerModel struct {

@@ -12,7 +12,7 @@ Or download from [Releases](https://github.com/buildingapplications/bilt-cli/rel
 
 ## Usage
 
-1. Get a build code from [bilt.me](https://bilt.me)
+1. In your project on [app.bilt.me](https://app.bilt.me), open **Deploy & Share → Build on iPhone** for a build code. Each code works once
 2. Run:
 
 ```sh
@@ -25,7 +25,7 @@ Prerequisites (Xcode, Node.js, CocoaPods, etc.) are checked automatically before
 
 - macOS with Xcode installed
 - A connected iPhone (USB)
-- A free or paid Apple Developer account
+- A free or paid Apple Developer account. If the project has a bundle ID from App Store setup, it must be on the paid team that owns that ID
 
 ## Development
 

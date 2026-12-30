@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -17,32 +18,29 @@ import (
 type Runner struct {
 	Logger  *zap.Logger
 	Verbose bool
+	env     []string
+}
+
+func (r *Runner) WithEnv(env []string) *Runner {
+	extended := *r
+	extended.env = slices.Concat(r.env, env)
+	return &extended
 }
 
 // Run executes a command and returns stdout, stderr, and any error.
 func (r *Runner) Run(ctx context.Context, dir string, name string, args ...string) (string, string, error) {
-	return r.RunWithEnv(ctx, dir, nil, name, args...)
-}
-
-// RunWithEnv is Run with extra environment variables. Their values are never logged, so
-// secrets belong here rather than in args.
-func (r *Runner) RunWithEnv(
-	ctx context.Context, dir string, env []string, name string, args ...string,
-) (string, string, error) {
 	r.Logger.Debug("running command",
 		zap.String("cmd", name),
 		zap.Strings("args", args),
 		zap.String("dir", dir),
-		zap.Int("extraEnv", len(env)),
+		zap.Int("extraEnv", len(r.env)),
 	)
 
 	cmd := exec.CommandContext(ctx, name, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	cmd.Env = slices.Concat(os.Environ(), r.env)
 
 	var stdout, stderr bytes.Buffer
 
@@ -86,6 +84,7 @@ func (r *Runner) RunWithLog(ctx context.Context, dir string, logFile *os.File, n
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.Env = slices.Concat(os.Environ(), r.env)
 
 	if r.Verbose {
 		cmd.Stdout = io.MultiWriter(logFile, os.Stderr)

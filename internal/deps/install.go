@@ -25,8 +25,7 @@ func InstallJS(ctx context.Context, r *runner.Runner, projectDir string, logFile
 	return r.RunWithLog(ctx, projectDir, logFile, "npm", "install")
 }
 
-// IsExpoProject returns true if the project uses Expo (has app.json or app.config.ts/js).
-func IsExpoProject(projectDir string) bool {
+func isExpoProject(projectDir string) bool {
 	for _, name := range []string{"app.json", "app.config.ts", "app.config.js"} {
 		if _, err := os.Stat(filepath.Join(projectDir, name)); err == nil {
 			return true
@@ -35,16 +34,22 @@ func IsExpoProject(projectDir string) bool {
 	return false
 }
 
-// NeedsExpoPrebuild returns true if the ios/ directory doesn't exist yet (Expo managed workflow).
-func NeedsExpoPrebuild(projectDir string) bool {
-	iosDir := filepath.Join(projectDir, "ios")
-	_, err := os.Stat(iosDir)
-	return os.IsNotExist(err)
+func NeedsExpoPrebuild(ctx context.Context, r *runner.Runner, projectDir string) (bool, error) {
+	if !isExpoProject(projectDir) {
+		return false, nil
+	}
+	tracked, _, err := r.Run(ctx, projectDir, "git", "ls-files", "--", "ios")
+	if err != nil {
+		return false, fmt.Errorf("checking for a committed ios/ directory: %w", err)
+	}
+	return tracked == "", nil
 }
 
 // ExpoPrebuild runs `npx expo prebuild --platform ios` to generate the native ios/ directory.
 func ExpoPrebuild(ctx context.Context, r *runner.Runner, projectDir string, logFile *os.File) error {
-	return r.RunWithLog(ctx, projectDir, logFile, "npx", "expo", "prebuild", "--platform", "ios", "--no-install")
+	return r.RunWithLog(
+		ctx, projectDir, logFile, "npx", "expo", "prebuild", "--platform", "ios", "--clean", "--no-install",
+	)
 }
 
 // InstallPods runs pod install in the ios/ directory.

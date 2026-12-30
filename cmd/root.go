@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/bilt-dev/bilt-cli/internal/config"
 	"github.com/bilt-dev/bilt-cli/internal/runner"
@@ -115,10 +117,13 @@ func pruneOldLogs(maxKeep int) {
 		return
 	}
 
-	var buildLogs []os.DirEntry
+	var buildLogs []os.FileInfo
 	for _, e := range entries {
-		if !e.IsDir() && len(e.Name()) > 6 && e.Name()[:6] == "build-" {
-			buildLogs = append(buildLogs, e)
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "build-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			buildLogs = append(buildLogs, info)
 		}
 	}
 
@@ -126,8 +131,7 @@ func pruneOldLogs(maxKeep int) {
 		return
 	}
 
-	// DirEntry list from ReadDir is already sorted by name.
-	// Build logs are named build-<slug>-<timestamp>.log so oldest come first.
+	slices.SortFunc(buildLogs, func(a, b os.FileInfo) int { return a.ModTime().Compare(b.ModTime()) })
 	toRemove := buildLogs[:len(buildLogs)-maxKeep]
 	for _, e := range toRemove {
 		_ = os.Remove(filepath.Join(logDir, e.Name()))

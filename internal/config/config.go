@@ -23,22 +23,17 @@ func configPath() string {
 	return filepath.Join(BiltDir(), "config.yaml")
 }
 
-// Auth holds authentication state.
-type Auth struct {
-	APIKey string `yaml:"api_key,omitempty"` // bilt_live_... API key
-}
-
 // ProjectConfig holds per-project cached settings.
 type ProjectConfig struct {
 	LastBuild time.Time `yaml:"last_build,omitempty"`
 	TeamID    string    `yaml:"team_id,omitempty"`
+	BundleID  string    `yaml:"bundle_id,omitempty"`
 	Scheme    string    `yaml:"scheme,omitempty"`
 	Workspace string    `yaml:"workspace,omitempty"`
 }
 
 // Config is the top-level config structure stored in ~/.bilt/config.yaml.
 type Config struct {
-	Auth     Auth                     `yaml:"auth,omitempty"`
 	Projects map[string]ProjectConfig `yaml:"projects,omitempty"`
 
 	mu sync.Mutex `yaml:"-"`
@@ -83,19 +78,13 @@ func (c *Config) Save() error {
 	return os.WriteFile(configPath(), data, 0644)
 }
 
-// SetAPIKey stores the API key and saves.
-func (c *Config) SetAPIKey(apiKey string) error {
-	c.Auth.APIKey = apiKey
-	return c.Save()
-}
-
 // SetProject updates a project's cached config and saves.
-func (c *Config) SetProject(slug string, pc ProjectConfig) error {
-	c.Projects[slug] = pc
+func (c *Config) SetProject(projectID string, pc ProjectConfig) error {
+	c.Projects[projectID] = pc
 	return c.Save()
 }
 
 // GetProject returns the cached config for a project.
-func (c *Config) GetProject(slug string) ProjectConfig {
-	return c.Projects[slug]
+func (c *Config) GetProject(projectID string) ProjectConfig {
+	return c.Projects[projectID]
 }
