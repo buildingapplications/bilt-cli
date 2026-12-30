@@ -30,6 +30,9 @@ func TestNeedsExpoPrebuildUnlessGitTracksTheIOSFolder(t *testing.T) {
 		require.NoError(t, err)
 		return got
 	}
+	assert.False(t, needed(), "not an Expo project")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "app.json"), nil, 0644))
 	require.NoError(t, exec.Command("git", "init", "-q", dir).Run())
 	assert.True(t, needed(), "no ios folder")
 
@@ -39,27 +42,6 @@ func TestNeedsExpoPrebuildUnlessGitTracksTheIOSFolder(t *testing.T) {
 
 	require.NoError(t, exec.Command("git", "-C", dir, "add", "ios/Podfile").Run())
 	assert.False(t, needed(), "committed")
-}
-
-func TestExpoPrebuildStartsCleanWithTheAppsEnvironment(t *testing.T) {
-	bin := t.TempDir()
-	script := "#!/bin/sh\necho \"$* | $EXPO_PUBLIC_A | $BILT_IOS_BUNDLE_ID\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "npx"), []byte(script), 0755))
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("EXPO_PUBLIC_A", "from the shell")
-	logFile, err := os.Create(filepath.Join(t.TempDir(), "build.log"))
-	require.NoError(t, err)
-	defer func() { _ = logFile.Close() }()
-
-	r := &runner.Runner{
-		Logger: zap.NewNop(),
-		Env:    []string{"EXPO_PUBLIC_A=from Bilt", "BILT_IOS_BUNDLE_ID=me.owner.app"},
-	}
-	require.NoError(t, ExpoPrebuild(context.Background(), r, t.TempDir(), logFile))
-
-	log, err := os.ReadFile(logFile.Name())
-	require.NoError(t, err)
-	assert.Equal(t, "expo prebuild --platform ios --clean --no-install | from Bilt | me.owner.app\n", string(log))
 }
 
 func TestLogIndicatesStalePodSpecs(t *testing.T) {

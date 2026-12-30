@@ -20,6 +20,7 @@ import (
 	gitpkg "github.com/bilt-dev/bilt-cli/internal/git"
 	"github.com/bilt-dev/bilt-cli/internal/platform"
 	"github.com/bilt-dev/bilt-cli/internal/prereq"
+	"github.com/bilt-dev/bilt-cli/internal/runner"
 	"github.com/bilt-dev/bilt-cli/internal/xcode"
 	"github.com/bilt-dev/bilt-cli/pkg/ui"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -194,11 +195,6 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	printStep(1, totalSteps, fmt.Sprintf("Project: %s", ui.Highlight.Render(token.ProjectName)), "done")
 	fmt.Println()
 
-	buildDir := filepath.Join(config.BiltDir(), "builds", token.ProjectID)
-	logDir := filepath.Join(config.BiltDir(), "logs")
-	_ = os.MkdirAll(buildDir, 0755)
-	_ = os.MkdirAll(logDir, 0755)
-
 	// ── Step 2: Prerequisites ───────────────────────────────────────────
 	printStep(2, totalSteps, "Checking prerequisites", "active")
 	results := prereq.CheckAll(ctx, run)
@@ -243,15 +239,23 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	printStep(2, totalSteps, "All prerequisites met", "done")
 	fmt.Println()
 
+	return buildProject(ctx, run, token, totalSteps)
+}
+
+func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, totalSteps int) error {
+	buildDir := filepath.Join(config.BiltDir(), "builds", token.ProjectID)
+	logDir := filepath.Join(config.BiltDir(), "logs")
+	_ = os.MkdirAll(buildDir, 0755)
+	_ = os.MkdirAll(logDir, 0755)
+
 	// ── Step 3: Clone / update ──────────────────────────────────────────
 	printStep(3, totalSteps, "Fetching project source", "active")
-	appRun := *run
+	var source *gitSource
 	projectDir, err := withSpinner("Cloning repository...", func() (string, error) {
-		source, err := fetchGitToken(ctx, token.APIKey)
-		if err != nil {
+		var err error
+		if source, err = fetchGitToken(ctx, token.APIKey); err != nil {
 			return "", err
 		}
-		appRun.Env = appEnv(source.Variables, token.BundleID)
 		return gitpkg.CloneOrUpdate(ctx, run, token.ProjectID, source.Remote, source.Token)
 	})
 	if err != nil {
@@ -260,13 +264,12 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	}
 	printStep(3, totalSteps, "Source ready", "done")
 	fmt.Println()
+	run = run.WithEnv(appEnv(source.Variables, token.BundleID))
 
 	// Detect if this is an Expo project that needs prebuild
-	needsPrebuild := false
-	if deps.IsExpoProject(projectDir) {
-		if needsPrebuild, err = deps.NeedsExpoPrebuild(ctx, run, projectDir); err != nil {
-			return err
-		}
+	needsPrebuild, err := deps.NeedsExpoPrebuild(ctx, run, projectDir)
+	if err != nil {
+		return err
 	}
 	if needsPrebuild {
 		totalSteps++
@@ -286,7 +289,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step 4: Install JS dependencies ─────────────────────────────────
 	printStep(step, totalSteps, "Installing dependencies", "active")
 	_, err = withSpinner("Installing JS dependencies...", func() (string, error) {
-		return "", deps.InstallJS(ctx, &appRun, projectDir, logFile)
+		return "", deps.InstallJS(ctx, run, projectDir, logFile)
 	})
 	if err != nil {
 		printStep(step, totalSteps, "Dependency install failed", "fail")
@@ -300,7 +303,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	if needsPrebuild {
 		printStep(step, totalSteps, "Generating iOS project", "active")
 		_, err = withSpinner("Running expo prebuild...", func() (string, error) {
-			return "", deps.ExpoPrebuild(ctx, &appRun, projectDir, logFile)
+			return "", deps.ExpoPrebuild(ctx, run, projectDir, logFile)
 		})
 		if err != nil {
 			printStep(step, totalSteps, "Expo prebuild failed", "fail")
@@ -314,7 +317,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 	// ── Step N: Install CocoaPods ───────────────────────────────────────
 	printStep(step, totalSteps, "Installing CocoaPods", "active")
 	_, err = withSpinner("Running pod install...", func() (string, error) {
-		return "", deps.InstallPods(ctx, &appRun, projectDir, logFile)
+		return "", deps.InstallPods(ctx, run, projectDir, logFile)
 	})
 	if err != nil {
 		printStep(step, totalSteps, "Pod install failed", "fail")
@@ -431,7 +434,7 @@ func runLocalBuild(cmd *cobra.Command, token *buildPayload) error {
 
 	buildStart := time.Now()
 	_, err = withSpinner("Compiling — this may take a few minutes...", func() (string, error) {
-		return "", xcode.Archive(ctx, &appRun, xcode.ArchiveOptions{
+		return "", xcode.Archive(ctx, run, xcode.ArchiveOptions{
 			ProjectDir:      projectDir,
 			Workspace:       workspace,
 			Scheme:          scheme,

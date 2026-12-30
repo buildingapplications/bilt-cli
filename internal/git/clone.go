@@ -25,7 +25,7 @@ func authenticated(
 		"--config-env=http." + remote + ".extraHeader=" + authHeaderEnv,
 	}
 	env := []string{authHeaderEnv + "=Authorization: Bearer " + token, "GIT_TERMINAL_PROMPT=0"}
-	_, _, err := r.RunWithEnv(ctx, dir, env, "git", append(prefix, args...)...)
+	_, _, err := r.WithEnv(env).Run(ctx, dir, "git", append(prefix, args...)...)
 	return err
 }
 

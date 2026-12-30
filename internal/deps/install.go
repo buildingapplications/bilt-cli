@@ -25,8 +25,7 @@ func InstallJS(ctx context.Context, r *runner.Runner, projectDir string, logFile
 	return r.RunWithLog(ctx, projectDir, logFile, "npm", "install")
 }
 
-// IsExpoProject returns true if the project uses Expo (has app.json or app.config.ts/js).
-func IsExpoProject(projectDir string) bool {
+func isExpoProject(projectDir string) bool {
 	for _, name := range []string{"app.json", "app.config.ts", "app.config.js"} {
 		if _, err := os.Stat(filepath.Join(projectDir, name)); err == nil {
 			return true
@@ -36,6 +35,9 @@ func IsExpoProject(projectDir string) bool {
 }
 
 func NeedsExpoPrebuild(ctx context.Context, r *runner.Runner, projectDir string) (bool, error) {
+	if !isExpoProject(projectDir) {
+		return false, nil
+	}
 	tracked, _, err := r.Run(ctx, projectDir, "git", "ls-files", "--", "ios")
 	if err != nil {
 		return false, fmt.Errorf("checking for a committed ios/ directory: %w", err)
