@@ -100,6 +100,14 @@ func TestEveryBuildStepGetsTheAppsVariablesAndBundleID(t *testing.T) {
 	}
 }
 
+func TestBuildShowsTheWebappsWarning(t *testing.T) {
+	serve(t, &fakeWebapp{status: http.StatusOK, body: `{"token":"jwt","warning":"This build uses development's value."}`})
+
+	_, output := fakeMac(t)("", "TEAM1")
+
+	assert.Contains(t, output, "This build uses development's value.")
+}
+
 func TestBuildSignsWithTheOwnersTeamOnceTheBundleIDIsSet(t *testing.T) {
 	serve(t, &fakeWebapp{status: http.StatusOK, body: `{"token":"jwt"}`})
 	build := fakeMac(t)

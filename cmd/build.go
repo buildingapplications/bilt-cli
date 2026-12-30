@@ -127,6 +127,7 @@ type gitSource struct {
 	Token     string            `json:"token"`
 	Remote    string            `json:"git_remote"`
 	Variables map[string]string `json:"variables"`
+	Warning   string            `json:"warning"`
 }
 
 func appEnv(variables map[string]string, bundleID string) []string {
@@ -263,6 +264,9 @@ func buildProject(ctx context.Context, run *runner.Runner, token *buildPayload, 
 		return err
 	}
 	printStep(3, totalSteps, "Source ready", "done")
+	if source.Warning != "" {
+		fmt.Printf("  %s %s\n", ui.WarnMark, source.Warning)
+	}
 	fmt.Println()
 	run = run.WithEnv(appEnv(source.Variables, token.BundleID))
 
